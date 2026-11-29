@@ -38,6 +38,8 @@ book/plots/*/anim-[0-9][0-9].gif
 tutorial/sherlock/checkpoints/
 tutorial/sherlock/data/ids.csv
 tutorial/sherlock/data/vocab.rlab
+tutorial/sherlock/data/canon/
+tutorial/sherlock/checkpoints-canon/
 tutorial/sherlock/*.svg
 tutorial/sherlock/*.png
 tutorial/sherlock/*.log

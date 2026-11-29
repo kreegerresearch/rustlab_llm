@@ -86,7 +86,7 @@ pre-trains, samples, fine-tunes, distils, and writes
 
 ```sh
 make sherlock-ask Q="Who is the woman?"   # put a question to the fine-tuned model
-make sherlock-chat                        # interactive: questions, /gen <text>, /quit or /exit
+make sherlock-chat                        # interactive: questions, /gen <text>, /temp, /quit or /exit
 make sherlock-status                      # progress report of a running or finished run
 ```
 
@@ -233,12 +233,13 @@ extrapolated rate with a measured one before committing an evening.
 ### Presets
 
 `config.rlab` ends with `run "preset.rlab"`, so whatever that file sets
-has the last word. `presets/` holds three files: `default.rlab` (empty —
+has the last word. `presets/` holds four files: `default.rlab` (empty —
 the defaults above), `quick.rlab` and `large.rlab` (the two right-hand
-columns). Select one for every stage with
+columns), and `canon.rlab` (the large model on all nine Holmes books; see
+*Scaling up*). Select one for every stage with
 
 ```sh
-make sherlock-preset PRESET=quick     # or large, or default
+make sherlock-preset PRESET=quick     # or large, canon, or default
 make sherlock-quick                   # the same as PRESET=quick
 ```
 
@@ -391,6 +392,27 @@ characters at most) and prints the answer. Set `C.use_base_model = true`
 in `preset.rlab` to put the same question to the pre-trained model
 instead. The question cannot contain a double quote (rustlab literals
 have no escapes).
+
+For a conversation, `make sherlock-chat` runs `chat.rlab`, which loads
+the SFT and pre-trained checkpoints once and then reads lines with
+`input(prompt, "s")` (rustlab 0.3.104) until `/quit`, `/exit` or Ctrl-D.
+A plain line is a question for the SFT model; `/gen <text>` continues
+the text with the pre-trained model; `/temp` asks for a new `/gen`
+temperature. It decodes better than `ask.rlab` and `generate.rlab` in
+two ways:
+
+- **n-gram blocking.** A character is not allowed if it would complete
+  an n-gram that the reply already contains (6 characters for answers,
+  12 for `/gen`, because shorter repeats such as `" of the "` are normal
+  English). That breaks the greedy loops, though it cannot make a
+  confused model make sense: the quick model's answer to "What is your
+  name?" goes from `… ther and as as as as as as as as as as as as as`
+  to `… ther and as as and s as s asas asthe as athe and`.
+- **Lower temperature for `/gen`**: $\tau = 0.6$ instead of 0.8, which
+  trades some variety for more real words.
+
+Neither makes the model know more; that takes more training and more
+text (*Scaling up*).
 
 ## Stage 3 — supervised fine-tuning (`sft.rlab`)
 
@@ -582,22 +604,34 @@ Read it before changing `batch` or buying a bigger machine.
 
 ## Scaling up
 
-**More books.** `prepare_corpus.py` concatenates any number of plain-text
-files:
+**More books.** The Holmes canon is public domain and on Project
+Gutenberg: *A Study in Scarlet* (#244), *The Sign of the Four* (#2097),
+*The Adventures* (#1661, the one committed here), *The Memoirs* (#834),
+*The Hound of the Baskervilles* (#2852), *The Return* (#108), *The Valley
+of Fear* (#3289), *His Last Bow* (#2350), *The Case-Book* (#69700). Two
+commands train on all nine:
 
 ```sh
-cd tutorial/sherlock
-python3 prepare_corpus.py data/adventures.txt data/memoirs.txt data/return.txt data/hound.txt
+make sherlock-canon-data              # download the other eight, write data/canon/ids.csv
+make sherlock-preset PRESET=canon     # large model, data/canon/ids.csv, checkpoints-canon/
+make sherlock                         # about 40 minutes of pre-training, then SFT and distillation
 ```
 
-The Holmes canon is public domain and on Project Gutenberg: *A Study in
-Scarlet*, *The Sign of the Four*, *The Adventures* (#1661, the one
-committed here), *The Memoirs*, *The Hound of the Baskervilles*, *The
-Return*, *The Valley of Fear*, *His Last Bow*, *The Case-Book*. Together
-they are ≈ 3.4 MB of text, ≈ 3.2 M characters after cleaning — six times
-this corpus. Check each book's catalogue number on gutenberg.org and
-download the "Plain Text UTF-8" version; the Gutenberg header and footer
-are stripped automatically. Two consequences of changing the corpus:
+`sherlock-canon-data` fetches the plain-text files from the PGLAF mirror
+of Gutenberg into `data/canon/raw/` (gitignored; a file is kept once its
+`*** END OF` marker is present, so re-running resumes) and then runs
+`prepare_corpus.py` on all nine books with `--vocab data/vocab.rlab`.
+After cleaning, the nine books are 3,723,146 characters, 6.6× this
+corpus. `--vocab` keeps the 77-symbol vocabulary of *Adventures*, so the
+ids mean the same thing in every corpus and `data/vocab.rlab` serves all
+of them; the 75 characters it has no symbol for (`|`, `[`, `]`, `+`,
+`*`, from tables and footnotes) are dropped and counted. The `canon`
+preset trains into `checkpoints-canon/`, so the default and quick runs
+are kept.
+
+`prepare_corpus.py` also concatenates any other plain-text files you give
+it. Without `--vocab` it builds a new vocabulary, which has two
+consequences:
 
 - The vocabulary may change (a book with a `[` or a `%` adds a symbol).
   `vocab.rlab` is regenerated, and every existing checkpoint becomes
@@ -608,8 +642,9 @@ are stripped automatically. Two consequences of changing the corpus:
 - Time scales with tokens, not with corpus size. At the default model's
   measured ≈ 34,900 tok/s on rustlab 0.3.64, one epoch of the canon is
   ≈ 1.5 minutes; five epochs is under 8 minutes. The 2.7 M-parameter
-  configuration at an extrapolated ≈ 16,000 tok/s takes ≈ 3.5 minutes per
-  epoch, so 20,000 steps is ≈ 11 epochs of the canon and ≈ 40 minutes.
+  configuration (the `canon` preset) measured 15,800 tok/s on rustlab
+  0.3.104, ≈ 4 minutes per epoch, so 20,000 steps is ≈ 10 epochs of the
+  canon and ≈ 38 minutes.
   On rustlab 0.3.9 these were 20 minutes, 1.1 hours and 7 hours.
 
 **A bigger model.** `d_model`, `n_layer`, `d_ff` and `T` are the knobs,
@@ -658,7 +693,8 @@ tutorial/sherlock/
   chat.rlab            interactive session with the fine-tuned and pre-trained models (make sherlock-chat)
   question.rlab        C.question = "..."; written by make sherlock-ask, read by ask.rlab
   preset.rlab          the selected preset; run last by config.rlab (make sherlock-preset PRESET=...)
-  presets/             default.rlab (empty), quick.rlab (15 s demo), large.rlab (about 40 minutes)
+  presets/             default.rlab (empty), quick.rlab (15 s demo), large.rlab (about 40 minutes),
+                       canon.rlab (large model on all nine books; make sherlock-canon-data first)
   distill.rlab         Stage 4: teacher -> half-width, half-depth student on softened logits, vs a hard-target control (knobs: C_kd)
   benchmark.rlab       throughput at several sizes (feeds the performance document)
   test_gpt_lib.rlab    self-test for lib/gpt.rlab: round trip, gradient check, timing
