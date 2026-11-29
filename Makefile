@@ -18,7 +18,7 @@ Q ?= Who is the woman?
 .DEFAULT_GOAL := help
 .PHONY: help all notebooks notebooks-check html validate clean \
 	sherlock sherlock-quick sherlock-doctor sherlock-data sherlock-train sherlock-generate \
-	sherlock-sft sherlock-distill sherlock-ask sherlock-status sherlock-report sherlock-preset \
+	sherlock-sft sherlock-distill sherlock-ask sherlock-chat sherlock-status sherlock-report sherlock-preset \
 	sherlock-bench sherlock-test sherlock-clean perf perf-check perf-gate perf-torch
 
 help: ## Show this help
@@ -93,6 +93,9 @@ sherlock-distill: ## Sherlock step 4: distil the trained teacher into a half-wid
 sherlock-ask: ## Sherlock: ask the fine-tuned model: make sherlock-ask Q="Who is the woman?" (no double quotes inside Q) -> ask.log
 	@printf 'C.question = "%s";\n' "$(Q)" > $(SHERLOCK)/question.rlab
 	cd $(SHERLOCK) && set -o pipefail && rustlab run ask.rlab --plot none 2>&1 | tee -a ask.log
+
+sherlock-chat: ## Sherlock: interactive session: type questions, /gen <text> to continue text, /quit or /exit to leave
+	cd $(SHERLOCK) && rustlab run chat.rlab --plot none
 
 sherlock-status: ## Sherlock: progress report of the running or last run (latest log lines, checkpoints, preset)
 	@cd $(SHERLOCK) && echo "preset: $$(head -1 preset.rlab | sed 's/^# *//')"; \

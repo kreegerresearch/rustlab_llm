@@ -1,0 +1,86 @@
+# Script:  chat.rlab
+# System:  Interactive session with the Sherlock models: load the
+#          checkpoints once, then answer questions typed at the prompt
+#          until /quit or end of input. `make sherlock-chat`.
+#            <question>    the fine-tuned model answers (greedy, Q:/A:
+#                          template of sft.rlab, stops at the newline)
+#            /gen <text>   the pre-trained model continues <text>
+#                          (C.temperature, C.top_k, C.gen_tokens)
+#            /help, /quit (or /exit)
+# Concept: ask.rlab and generate.rlab in a read-eval-print loop; the
+#          weights stay in memory between turns (needs rustlab's
+#          input(prompt, "s"), present in 0.3.104).
+# Units:   characters. Characters outside the 77-symbol vocabulary are
+#          dropped by gpt_encode.
+
+run "../../lib/gpt.rlab"
+run "config.rlab"
+run "data/vocab.rlab"
+
+NL = sprintf("%c", 10);
+nl_id = gpt_encode(NL, vocab_chars);
+nl_id = nl_id(1);
+
+# Fine-tuned model (answers) and pre-trained model (/gen).
+ck_sft = C.ckpt_dir + "/ckpt_sft.npz";
+ck_base = C.ckpt_dir + "/ckpt_latest.npz";
+use_base = false;
+if isfield(C, "use_base_model")
+  use_base = C.use_base_model;
+end
+if use_base
+  ck_sft = ck_base;
+end
+cfgv = load(ck_sft, "cfgv");
+cfg_s = gpt_config(cfgv(1), cfgv(2), cfgv(3), cfgv(4), cfgv(5), cfgv(6));
+P_s = gpt_unflatten(load(ck_sft, "theta"), cfg_s);
+cfgv = load(ck_base, "cfgv");
+cfg_b = gpt_config(cfgv(1), cfgv(2), cfgv(3), cfgv(4), cfgv(5), cfgv(6));
+P_b = gpt_unflatten(load(ck_base, "theta"), cfg_b);
+seed(C.seed + 3);
+
+print("Sherlock chat — answers from", ck_sft, "; /gen from", ck_base);
+print("Type a question, '/gen <text>' to continue text, '/help', or '/quit' (or '/exit').");
+print("");
+
+max_answer = 80;
+done = false;
+while done == false
+  s = input("you> ", "s");
+  is_gen = false;
+  if length(s) >= 5
+    if s(1:5) == "/gen "
+      is_gen = true;
+    end
+  end
+  if isempty(s)
+    # blank line: nothing to do
+  elseif s == "/quit" || s == "/exit"
+    done = true;
+  elseif s == "/help"
+    print("  <question>    fine-tuned model answers, e.g. Who is the woman?");
+    print("  /gen <text>   pre-trained model continues the text");
+    print("  /quit, /exit  leave (Ctrl-D also works)");
+  elseif is_gen
+    ids = gpt_encode(s(6:length(s)), vocab_chars);
+    out = gpt_generate(P_b, cfg_b, ids, C.gen_tokens, C.temperature, C.top_k);
+    print(gpt_decode(out, vocab_chars));
+  else
+    ids = gpt_encode("Q: " + s + NL + "A: ", vocab_chars);
+    out = ids;
+    n = 0;
+    stop = false;
+    while n < max_answer && stop == false
+      p = gpt_next_dist(out, P_s, cfg_s, 1.0);
+      nxt = argmax(p);
+      if nxt == nl_id
+        stop = true;
+      else
+        out = [out, nxt];
+        n = n + 1;
+      end
+    end
+    print("sherlock> " + gpt_decode(out((length(ids) + 1):length(out)), vocab_chars));
+  end
+end
+print("bye");

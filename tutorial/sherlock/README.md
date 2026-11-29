@@ -86,6 +86,7 @@ pre-trains, samples, fine-tunes, distils, and writes
 
 ```sh
 make sherlock-ask Q="Who is the woman?"   # put a question to the fine-tuned model
+make sherlock-chat                        # interactive: questions, /gen <text>, /quit or /exit
 make sherlock-status                      # progress report of a running or finished run
 ```
 
@@ -654,6 +655,7 @@ tutorial/sherlock/
   sft.rlab             Stage 3: supervised fine-tuning with prompt masking, replay, forgetting probe (knobs: C_sft)
   qa_pairs.rlab        the 46 Q/A pairs Stage 3 trains on: qa_prompt(), qa_table(), qa_example()
   ask.rlab             ask the fine-tuned model one question (make sherlock-ask Q="...")
+  chat.rlab            interactive session with the fine-tuned and pre-trained models (make sherlock-chat)
   question.rlab        C.question = "..."; written by make sherlock-ask, read by ask.rlab
   preset.rlab          the selected preset; run last by config.rlab (make sherlock-preset PRESET=...)
   presets/             default.rlab (empty), quick.rlab (15 s demo), large.rlab (about 40 minutes)
