@@ -20,7 +20,7 @@ Four stages, one script each, all driven by the values in `config.rlab`:
 | 0 | `prepare_corpus.py` | Text → integer ids + vocabulary (one-time, Python) | `data/ids.csv`, `data/vocab.rlab` |
 | 1 | `train.rlab` | Pre-train the GPT: AdamW, warmup + cosine, global-norm clipping, held-out evaluation, checkpoints | `checkpoints/ckpt_latest.npz`, `train_curves.svg` |
 | 2 | `generate.rlab` | Continue a prompt under greedy, temperature and top-k decoding | printed text |
-| 3 | `sft.rlab` | Supervised fine-tuning on 46 hand-written Q/A pairs (`qa_pairs.rlab`) with prompt masking, replay of corpus windows, and a forgetting probe | `checkpoints/ckpt_sft.npz`, `sft_curves.svg` |
+| 3 | `sft.rlab` | Supervised fine-tuning on 46 hand-written facts, each asked four ways (184 prompts, `qa_pairs.rlab`), with prompt masking, replay of corpus windows, a forgetting probe, and 46 held-out rewordings that test generalisation | `checkpoints/ckpt_sft.npz`, `sft_curves.svg` |
 | 4 | `distill.rlab` | Train a 2-layer, $d = 64$ student on the teacher's softened logits, against a matched hard-target control | `checkpoints/ckpt_student.npz`, `distill_curves.svg` |
 | — | `ask.rlab` | Ask the fine-tuned model one question from the command line, formatted exactly as SFT trained it, decoded greedily to the newline | a printed answer |
 | — | `benchmark.rlab` | Model-size sweep, cost breakdown, `parmap` scaling and memory footprint of `lib/gpt.rlab` (random ids; no corpus needed) | `benchmark.svg` and the numbers behind [`docs/sherlock-performance-and-rustlab-requests.md`](../../docs/sherlock-performance-and-rustlab-requests.md) |
@@ -250,9 +250,9 @@ changes the model dimensions, so the checkpoint rules under *Resuming*
 and *Troubleshooting* apply; `make sherlock-clean` resets the preset to
 `default`.
 
-The `quick` preset also sets `C.ckpt_dir = "checkpoints-quick"`, so a quick demo and a long default run keep separate checkpoints and separate SFT / student models; the figures, logs and `report.md` are shared, so `make sherlock-report` describes whichever ran last. Three optional fields let a preset scale the later stages too: `C.sft_steps` and `C.sft_eta` override `C_sft.n_steps` / `C_sft.eta` in `sft.rlab`, and `C.kd_steps` overrides `C_kd.n_steps` in `distill.rlab` (`quick` sets `sft_steps = 800`, because a 101 k-parameter model needs more passes to memorise the pairs).
+The `quick` preset also sets `C.ckpt_dir = "checkpoints-quick"`, so a quick demo and a long default run keep separate checkpoints and separate SFT / student models; the figures, logs and `report.md` are shared, so `make sherlock-report` describes whichever ran last. Three optional fields let a preset scale the later stages too: `C.sft_steps` and `C.sft_eta` override `C_sft.n_steps` / `C_sft.eta` in `sft.rlab`, and `C.kd_steps` overrides `C_kd.n_steps` in `distill.rlab` (`quick` sets `sft_steps = 800`, because a 101 k-parameter model needs more passes to memorise the pairs). `C.sft_wordings` overrides `C_sft.wordings`, the number of wordings of each question trained on; `quick` sets it to 1, because with all four the 101 k-parameter model learns none of them (3 / 46).
 
-What the quick preset delivers, measured on rustlab 0.3.64: pre-training 400 steps in 2 s (98,000 tok/s; 18 s on 0.3.9) to 3.40 held-out bits/char — a little better than a bigram model — then SFT in 7 s (37 s on 0.3.9) to 29 / 46 exact answers ("Where does Holmes live?" → "221B Baker Street", but "Who is the woman?" → "I Irthe Adler") with +0.11 bits/char forgetting, and distillation into a 17.6 k-parameter student (3.53 vs 3.59 bits/char hard-target). It exercises every stage in about 15 seconds; the default preset is where the text starts to look like English and the answers come out clean.
+What the quick preset delivers, measured on rustlab 0.3.64: pre-training 400 steps in 2 s (98,000 tok/s; 18 s on 0.3.9) to 3.40 held-out bits/char — a little better than a bigram model — then SFT in 7 s (37 s on 0.3.9) to 29 / 46 exact answers (23 / 46 on 0.3.104 with the shuffled order `sft.rlab` now uses; the small model varies a lot between runs) ("Where does Holmes live?" → "221B Baker Street", but "Who is the woman?" → "I Irthe Adler") with +0.11 bits/char forgetting, and distillation into a 17.6 k-parameter student (3.53 vs 3.59 bits/char hard-target). It exercises every stage in about 15 seconds; the default preset is where the text starts to look like English and the answers come out clean.
 
 ## Resuming
 
@@ -417,10 +417,13 @@ text (*Scaling up*).
 ## Stage 3 — supervised fine-tuning (`sft.rlab`)
 
 The Lesson 25 recipe on a real model. `qa_pairs.rlab` holds 46
-hand-written question/answer pairs whose answers are stated literally in
-the stories ("Where does Holmes live?" → "221B Baker Street"; "What is
-the name of the mastiff at the Copper Beeches?" → "Carlo"). Each pair is
-one character sequence in a fixed template,
+hand-written facts whose answers are stated literally in the stories
+("Where does Holmes live?" → "221B Baker Street"; "What is the name of
+the mastiff at the Copper Beeches?" → "Carlo"). Each fact is asked five
+ways: the original question and three rewordings are trained on (184
+prompts, four per fact, all with the same answer), and a fifth rewording
+is held out to test whether the model learned the fact or the string.
+Each example is one character sequence in a fixed template,
 
 ```
 Q: Where does Holmes live?
@@ -431,74 +434,102 @@ and its loss mask is zero on the prompt characters and one on the answer
 characters and the closing newline, so the model is trained to
 *respond*, not to predict questions. `qa_pairs.rlab` checks every example
 against the vocabulary and the mask length when it loads; run it on its
-own to see the table.
+own to see the table. rustlab string arrays cannot be concatenated or
+assigned by element, so the 184 prompts are one literal, grouped by fact
+(prompts $4f-3 \ldots 4f$ ask fact $f$), with one answer per fact.
 
 The script loads `checkpoints/ckpt_latest.npz`, measures the held-out
 loss on the book — the **forgetting baseline** — prints the base model's
-greedy answers to three training questions and to one paraphrase it will
+greedy answers to three training questions and to one rewording it will
 never see ("Who is the narrator of the stories?"), then fine-tunes for
-300 steps with a fresh AdamW at a constant $10^{-3}$ (half the
-pre-training peak — $3 \times 10^{-4}$ learns too slowly in 300 steps),
-no weight decay, batch 8. Its knobs are the `C_sft` struct at the top of the file:
+800 steps (about 17 passes over the 184 prompts, visited in a fixed
+shuffled order so a batch mixes facts and wordings) with a fresh AdamW
+at a constant $10^{-3}$ (half the pre-training peak), no weight decay,
+batch 8. Its knobs are the `C_sft` struct at the top of the file:
 
 | Field | Meaning | Default |
 |---|---|---|
-| `n_steps`, `eta`, `batch` | Steps; constant learning rate; sequences per step (one `parmap` worker each) | `300`, `1.0e-3`, `8` |
+| `n_steps`, `eta`, `batch` | Steps; constant learning rate; sequences per step (one `parmap` worker each) | `800`, `1.0e-3`, `8` |
+| `wordings` | Wordings of each fact to train on, 1–4 (1 = the original 46 questions only) | `4` |
 | `replay`, `replay_frac` | Mix pre-training windows into every batch; the fraction of the batch that is corpus windows | `true`, `0.5` |
 | `probe_every`, `gen_max` | Print greedy answers every so many steps; characters generated per answer (stops at the first newline) | `50`, `40` |
-| `held_in`, `held_out` | Which training questions the probe prints; the paraphrase that is never trained on | `[1, 3, 31]`, `"Who is the narrator of the stories?"` |
+| `held_in`, `held_out` | Which training prompts the probe prints; the rewording that is never trained on | `[1, 9, 121]`, `"Who is the narrator of the stories?"` |
 | `eval_windows` | Held-out windows for the forgetting probe | `16` |
 | `ckpt_in`, `ckpt_out` | Input and output checkpoints | `checkpoints/ckpt_latest.npz`, `checkpoints/ckpt_sft.npz` |
 
-Every 25 steps it prints the masked SFT loss and the replay loss; at the
-end it greedy-decodes all 46 questions, counts a hit when the output
-*starts with* the reference answer, and prints
+Every 25 steps it prints the masked SFT loss and the replay loss. At the
+end it greedy-decodes every trained prompt and every held-out rewording,
+counts a hit when the output *starts with* the reference answer, prints
+the original question of each fact and every rewording, and summarises
 
 ```
-SFT accuracy: N / 46 = … %   (4 replay windows per batch, 300 steps, … s)
+SFT accuracy: N / 46 = … % on the original questions   (4 replay windows per batch, 800 steps, … s)
+trained-wording accuracy: N / 184 = … %   held-out rewording accuracy: N / 46 = … %
 forgetting probe: held-out corpus loss a -> b nats  (… -> … bits/char)  delta …
 ```
 
 before saving `checkpoints/ckpt_sft.npz` and `sft_curves.svg` (SFT loss
 and replay loss in bits/char against the pre-SFT held-out line).
 
-Measured on the recorded default run (`example-run/sft.log`, 113 s):
+**Measured** (rustlab 0.3.104, 2026-11-29). The held-out column is the
+one that matters: questions the model was never trained on.
 
-```
-SFT accuracy: 43 / 46 = 93.5 %   (4 replay windows per batch, 300 steps, 113 s)
-forgetting probe: held-out corpus loss 1.5269 -> 1.6950 nats  (2.203 -> 2.445 bits/char)  delta +0.1681 nats (+0.243 bits/char)
-```
+| Model | Recipe | Original 46 | 184 trained wordings | Held-out rewordings | Forgetting |
+|---|---|---|---|---|---|
+| canon (2.69 M) | 1 wording, 300 steps (the old recipe) | 45 | 88 | **9** | +0.315 bits/char |
+| canon | 4 wordings, 300 steps | 36 | 122 | **17** | +0.317 |
+| canon | **4 wordings, 800 steps** (default) | **45** | **173** | **31** | **+0.259** |
+| canon | 4 wordings, 1,500 steps | 43 | 176 | **27** | +0.276 |
+| default (811 k) | 1 wording, 300 steps | 40 | 55 | **3** | +0.284 |
+| default | 4 wordings, 800 steps (default) | 35 | 135 | **11** | +0.248 |
+| quick (101 k) | 1 wording, 800 steps (`quick` preset) | 23 | 25 | **0** | +0.110 |
+| quick | 4 wordings, 800 steps | 3 | 9 | **0** | +0.055 |
 
-and afterwards (`example-run/ask.log`): "Who is the woman?" → "Irene
-Adler", "Where does Holmes live?" → "221B Baker Street", "Who narrates
-the stories?" → "Dr. Watson", "What is the speckled band?" → "A swamp
-adder"; but "What does Holmes play?" → "The polloker Street" and "Who is
-Holmes' brother?" (not in the pairs) → "Mrs. A swamp adder". The same
-recipe without replay, at a learning rate of 3e-4, reached 11 / 46 and
-lost 1.9 bits/char on the book — textbook catastrophic forgetting.
+On the canon model the rewordings take held-out accuracy from 9 / 46 to
+31 / 46 at no cost on the original questions, and forgetting falls,
+because more distinct prompts per step means less pressure to bend the
+model towards any one string. 1,500 steps starts to memorise the wordings
+(176 / 184) and loses held-out accuracy. The smaller the model, the more
+the extra wordings cost: the default model trades 5 original questions
+for 8 held-out ones, and the quick model cannot hold all 184 prompts at
+all, so its preset trains on the originals only. The SFT run of the
+recorded default run (`example-run/sft.log`, rustlab 0.3.9) used the old
+recipe: 43 / 46 in 113 s, forgetting +0.243 bits/char.
+
+The misses are informative. "Who is the owner of the blue carbuncle?" →
+"A goose" and "Who employs the governess?" → "Violet Hunter": the model
+keys the answer on the story (*The Blue Carbuncle*, *The Copper Beeches*)
+but not on which fact in it is asked. After SFT on the canon model,
+`make sherlock-chat` answers "Who owns the blue carbuncle?" → "The
+Countess of Morcar" and "Who hired Holmes in the Bohemia case?" → "The
+King of Bohemia", neither of which is a trained wording; "What did
+Holmes play?" → "The Lone Star" is still wrong. The same recipe without
+replay, at a learning rate of 3e-4, reached 11 / 46 and lost 1.9
+bits/char on the book — textbook catastrophic forgetting.
 
 What it demonstrates:
 
-- **Context shorter than an example.** The longest pair is 82
+- **Context shorter than an example.** The longest example is 83
   characters. With a preset whose context `T + 1` is shorter than that
   (`quick`: 65), `sft.rlab` keeps the *tail* of the example — the answer
-  and the end of the question — and prints how many pairs it truncated.
+  and the end of the question — and prints how many it truncated.
   Generation already crops the prompt to the last `T + 1` characters.
 - **Prompt masking** is just the `mask` argument every forward call in
   `lib/gpt.rlab` already takes — all ones during pre-training, zero on
   the prompt here. Each worker returns the mean loss over its *own*
   scored positions, so a 15-character answer and a 128-character replay
   window weigh the same in the gradient.
-- **Memorisation, not understanding.** With 46 examples and 300 steps
-  (each pair is seen about 27 times) the accuracy on the training
-  questions should climb toward 100 %, while the paraphrase stays wrong
-  or drifts: forty-six strings cannot teach a mapping from questions to
-  facts.
+- **Memorisation versus generalisation.** Trained on one wording per
+  fact, the model learns strings: the training questions climb toward
+  100 % while their rewordings stay wrong. Several wordings with one
+  answer force it to key the answer on the content words, and the
+  held-out rewordings are the measurement. It is still pattern matching
+  on a few names, not understanding.
 - **Catastrophic forgetting and its cheapest fix.** The delta in the
   forgetting probe is what SFT costs the pre-training distribution. Set
   `C_sft.replay = false` and run again: the delta grows, visibly. With
-  half of every batch drawn from the book it should stay within a few
-  hundredths of a bit.
+  half of every batch drawn from the book it stays at a few tenths of a
+  bit.
 
 ## Stage 4 — distillation (`distill.rlab`)
 
@@ -688,7 +719,7 @@ tutorial/sherlock/
   train.rlab           Stage 1: pre-training
   generate.rlab        Stage 2: sampling from checkpoints/ckpt_latest.npz
   sft.rlab             Stage 3: supervised fine-tuning with prompt masking, replay, forgetting probe (knobs: C_sft)
-  qa_pairs.rlab        the 46 Q/A pairs Stage 3 trains on: qa_prompt(), qa_table(), qa_example()
+  qa_pairs.rlab        46 facts x 4 trained wordings + 46 held-out rewordings: qa_prompt(), qa_table(), qa_test_table(), qa_example()
   ask.rlab             ask the fine-tuned model one question (make sherlock-ask Q="...")
   chat.rlab            interactive session with the fine-tuned and pre-trained models (make sherlock-chat)
   question.rlab        C.question = "..."; written by make sherlock-ask, read by ask.rlab
