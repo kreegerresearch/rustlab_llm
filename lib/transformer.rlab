@@ -13,7 +13,7 @@
 #          backward pass in 22.
 # Usage:   from a lesson script:   run "../../lib/transformer.rlab"
 #          from a notebook block:  run "../lib/transformer.rlab"
-#          (the Makefile passes --jail-root . so notebooks may reach lib/).
+#          (rustlab.toml [notebook] jail_root = "." so notebooks may reach lib/).
 #          Quote the path — an unquoted leading ".." does not lex.
 # Units:   activations and parameters dimensionless; losses in nats.
 

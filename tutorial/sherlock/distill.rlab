@@ -121,14 +121,15 @@ function [theta, h_ce, h_kd, v_step, v_loss] = train_student(ids_train, ids_val,
     eta_t = gpt_lr(step, K.n_steps, K.warmup, K.eta_max, K.eta_min);
     P = gpt_unflatten(theta, cfg_s);
     W = sample_windows(ids_train, B, T);
+    # parsum folds the B worker rows in a fixed pairwise tree (0.3.96+).
     if alpha > 0
-      Gm = parmap(@(b) kd_grad_flat(W(b, :), Pt, P, cfg_t, cfg_s, Tkd, alpha), 1:B);
+      gL = parsum(@(b) kd_grad_flat(W(b, :), Pt, P, cfg_t, cfg_s, Tkd, alpha), 1:B);
     else
-      Gm = parmap(@(b) [gpt_grad_flat(W(b, :), mask, P, cfg_s), 0.0], 1:B);
+      gL = parsum(@(b) [gpt_grad_flat(W(b, :), mask, P, cfg_s), 0.0], 1:B);
     end
-    n_th = size(Gm)(2) - 2;
-    g = sum(Gm(:, 1:n_th), 1) / B;
-    h_ce(step) = mean(Gm(:, n_th + 1));  h_kd(step) = mean(Gm(:, n_th + 2));
+    n_th = length(gL) - 2;
+    g = gL(1:n_th) / B;
+    h_ce(step) = gL(n_th + 1) / B;  h_kd(step) = gL(n_th + 2) / B;
     [g, gn] = gpt_clip(g, K.clip_norm);
     [theta, m_adam, v_adam] = gpt_adamw(theta, g, m_adam, v_adam, eta_t, step, ...
                                         K.beta1, K.beta2, K.eps_adam, K.weight_decay, wd_mask);

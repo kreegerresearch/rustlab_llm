@@ -90,11 +90,12 @@ for step = (step0 + 1):(step0 + C.n_steps)
   P = gpt_unflatten(theta, cfg);
   W = sample_windows(ids_train, B, C.T);
 
-  # Data-parallel gradient: one window per worker, flat gradients stacked by row.
-  Gm = parmap(@(b) gpt_grad_flat(W(b, :), mask, P, cfg), 1:B);
-  n_th = size(Gm)(2) - 1;
-  g = sum(Gm(:, 1:n_th), 1) / B;
-  L = mean(Gm(:, n_th + 1));
+  # Data-parallel gradient: one window per worker, summed in a fixed tree
+  # (parsum / parmap(..., "sum"), rustlab 0.3.96+). gpt_grad_flat appends L.
+  gL = parsum(@(b) gpt_grad_flat(W(b, :), mask, P, cfg), 1:B);
+  n_th = length(gL) - 1;
+  g = gL(1:n_th) / B;
+  L = gL(n_th + 1) / B;
 
   [g, gn] = gpt_clip(g, C.clip_norm);
   [theta, m_adam, v_adam] = gpt_adamw(theta, g, m_adam, v_adam, eta_t, step - step0, ...

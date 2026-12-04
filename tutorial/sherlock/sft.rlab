@@ -109,9 +109,15 @@ function g = sft_grad(b, BW, BM, BL, P, cfg)
 end
 
 # Greedy continuation of a prompt, stopped at the first newline (dropped)
-# or after n_max characters.
+# or after n_max characters.  Empty prompt_ids (e.g. gpt_encode of "") must
+# not call the forward pass: length([]) is 0 since 0.3.81.
 function s = greedy_answer(P, cfg, prompt_ids, n_max, nl_id, vocab_chars)
-  seq = prompt_ids;  n0 = length(seq);
+  s = "";
+  n0 = length(prompt_ids);
+  if n0 == 0
+    return
+  end
+  seq = prompt_ids;
   k = 0;  last = 0;
   while k < n_max && last != nl_id
     last = argmax(gpt_next_dist(seq, P, cfg, 1.0));
@@ -122,17 +128,20 @@ function s = greedy_answer(P, cfg, prompt_ids, n_max, nl_id, vocab_chars)
   if last == nl_id
     n_keep = n_keep - 1;
   end
-  s = "";
   for i = 1:n_keep
     s = s + vocab_chars(seq(n0 + i));
   end
 end
 
 # 1 if the greedy answer s starts with the reference answer a.
+# Empty strings: length("") is 0; avoid s(1:0) on a zero-length slice.
 function hit = qa_hit(s, a)
   hit = 0;
-  if length(s) >= length(a)
-    if s(1:length(a)) == a
+  na = length(a);
+  if na == 0
+    hit = 1;
+  elseif length(s) >= na
+    if s(1:na) == a
       hit = 1;
     end
   end
@@ -195,7 +204,8 @@ for step = 1:C_sft.n_steps
     end
   end
   # Each worker returns the mean loss over its own scored positions, so a
-  # 15-character answer and a 128-character window weigh the same.
+  # 15-character answer and a 128-character window weigh the same.  Keep
+  # parmap (not parsum) so hist_sft / hist_rep can split QA vs replay rows.
   Gm = parmap(@(b) sft_grad(b, BW, BM, BL, P, cfg), 1:B);
   n_th = size(Gm)(2) - 1;
   g = sum(Gm(:, 1:n_th), 1) / B;

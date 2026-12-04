@@ -276,6 +276,12 @@ for B = [1, 8, 14]
   end
   perf_out(sprintf("par.grad_flat_B%d", B), ts, B * 128, "tok/s");
 end
+# Reducing form (0.3.96+): same 8 windows, summed by parsum — no B x n pack.
+W8p = floor(rand(8, 129) * 77) + 1;
+ts = zeros(1, 3); for r = 1:3
+  tic; gsum = parsum(@(b) gpt_grad_flat(W8p(b, :), mask, P, cfg), 1:8); ts(r) = toc;
+end
+perf_out("par.grad_flat_sum_B8", ts, 8 * 128, "tok/s");
 
 # --- Added in suite v3: the zeros calls of one window's forward and backward
 # (caches and gradient accumulators, about 37 MB as complex), each touched
@@ -360,9 +366,9 @@ ts = zeros(1, 3); for r = 1:3
   tic;
   Ps = gpt_unflatten(theta, cfg);
   W = floor(rand(B, 129) * 77) + 1;
-  Gs = parmap(@(b) gpt_grad_flat(W(b, :), mask, Ps, cfg), 1:B);
-  nt = size(Gs)(2) - 1;
-  gg = sum(Gs(:, 1:nt), 1) / B;
+  gL = parsum(@(b) gpt_grad_flat(W(b, :), mask, Ps, cfg), 1:B);
+  nt = length(gL) - 1;
+  gg = gL(1:nt) / B;
   [gg, gn] = gpt_clip(gg, 1.0);
   [theta, m, v] = gpt_adamw(theta, gg, m, v, 1e-3, r, 0.9, 0.95, 1e-8, 0.1, wdm);
   ts(r) = toc;
