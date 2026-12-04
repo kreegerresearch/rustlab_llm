@@ -11,7 +11,9 @@
 #          the forgetting probe.  Mixing corpus windows into each batch
 #          (replay) is the simplest way to hold that loss in place.
 # Equations: L_SFT = -(1/|R|) sum_{t in R} log P(x_{t+1} | x_{<=t}),  R = answer positions
-#            accuracy = fraction of pairs whose greedy continuation starts with the answer
+#            accuracy = fraction of prompts whose greedy continuation starts with the answer,
+#            reported on the 46 original questions, on all 184 trained wordings, and on
+#            46 held-out rewordings never trained on (generalisation, not recall)
 # Units:   loss in nats/char (bits/char = nats / ln 2); learning rate dimensionless; time in s.
 
 run "../../lib/gpt.rlab"
@@ -21,19 +23,23 @@ run "qa_pairs.rlab"
 
 # === 1. SFT knobs ===
 C_sft = struct();
-C_sft.n_steps = 300;   C_sft.eta = 1.0e-3;      # steps; constant LR, half the pre-training peak (3e-4 learns too slowly in 300 steps)
+C_sft.n_steps = 800;   C_sft.eta = 1.0e-3;      # steps (about 17 passes over the 184 prompts); constant LR, half the pre-training peak
 C_sft.batch = 8;       C_sft.weight_decay = 0.0; # sequences per step (one parmap worker each); no decay
 C_sft.replay = true;   C_sft.replay_frac = 0.5;  # mix pre-training windows into every batch, this fraction
 C_sft.log_every = 25;  C_sft.probe_every = 50;   # loss log; greedy answers to a few questions
 C_sft.gen_max = 40;    C_sft.eval_windows = 16;  # characters per answer; held-out windows for the probe
-C_sft.held_in = [1, 3, 31];                      # dataset questions shown during training
+C_sft.held_in = [1, 9, 121];                     # prompts shown during training (originals of facts 1, 3, 31)
 C_sft.held_out = "Who is the narrator of the stories?";   # paraphrase never trained on
-# A preset may override the two knobs that scale with the model: C.sft_steps, C.sft_eta.
+C_sft.wordings = 4;    # train on the first k wordings of each fact (1 = the original 46 questions only)
+# A preset may override C.sft_steps, C.sft_eta (they scale with the model) and C.sft_wordings.
 if isfield(C, "sft_steps")
   C_sft.n_steps = C.sft_steps;
 end
 if isfield(C, "sft_eta")
   C_sft.eta = C.sft_eta;
+end
+if isfield(C, "sft_wordings")
+  C_sft.wordings = C.sft_wordings;
 end
 C_sft.ckpt_in = C.ckpt_dir + "/ckpt_latest.npz";
 C_sft.ckpt_out = C.ckpt_dir + "/ckpt_sft.npz";
@@ -122,16 +128,26 @@ function s = greedy_answer(P, cfg, prompt_ids, n_max, nl_id, vocab_chars)
   end
 end
 
+# 1 if the greedy answer s starts with the reference answer a.
+function hit = qa_hit(s, a)
+  hit = 0;
+  if length(s) >= length(a)
+    if s(1:length(a)) == a
+      hit = 1;
+    end
+  end
+end
+
 # The question text inside a "Q: <q>\nA: " prompt.
 function q = qa_question(p)
   q = p(4:(length(p) - 4));
 end
 
-function probe_answers(P, cfg, qa_prompts, qa_answers, held_in, held_out, n_max, nl_id, vocab_chars)
+function probe_answers(P, cfg, qa_prompts, qa_answers, qa_fact, held_in, held_out, n_max, nl_id, vocab_chars)
   for k = 1:length(held_in)
     i = held_in(k);
     s = greedy_answer(P, cfg, gpt_encode(qa_prompts(i), vocab_chars), n_max, nl_id, vocab_chars);
-    print(sprintf("    %-48s -> %-30s (want: %s)", qa_question(qa_prompts(i)), s, qa_answers(i)));
+    print(sprintf("    %-48s -> %-30s (want: %s)", qa_question(qa_prompts(i)), s, qa_answers(qa_fact(i))));
   end
   s = greedy_answer(P, cfg, gpt_encode(qa_prompt(held_out), vocab_chars), n_max, nl_id, vocab_chars);
   print(sprintf("    %-48s -> %-30s (held-out paraphrase)", held_out, s));
@@ -142,7 +158,7 @@ P = gpt_unflatten(theta, cfg);
 L_before = eval_loss(ids_val, C_sft.eval_windows, T, P, cfg);
 print(sprintf("held-out corpus loss before SFT: %.4f nats (%.3f bits/char)", L_before, L_before / log(2)));
 print("greedy answers before SFT:");
-probe_answers(P, cfg, qa_prompts, qa_answers, C_sft.held_in, C_sft.held_out, C_sft.gen_max, nl_id, vocab_chars);
+probe_answers(P, cfg, qa_prompts, qa_answers, qa_fact, C_sft.held_in, C_sft.held_out, C_sft.gen_max, nl_id, vocab_chars);
 
 # === 5. SFT loop: masked loss, fresh AdamW, optional replay ===
 seed(C.seed + 10);
@@ -152,7 +168,14 @@ if C_sft.replay
   n_rep = round(B * C_sft.replay_frac);
 end
 n_qa = B - n_rep;
-print("batch:", n_qa, "QA examples +", n_rep, "replay windows   steps:", C_sft.n_steps, "  eta:", C_sft.eta);
+# The trained prompts, visited in a fixed shuffled order (rustlab has no
+# randperm, so sort uniform draws), so a batch mixes facts and wordings.
+train_idx = find(mod((1:n_pairs) - 1, qa_per_fact()) < C_sft.wordings);
+n_train_qa = length(train_idx);
+[s_dummy, order] = sort(rand(1, n_train_qa));
+train_idx = train_idx(order);
+print("batch:", n_qa, "QA examples +", n_rep, "replay windows   steps:", C_sft.n_steps, "  eta:", C_sft.eta, ...
+      "  training prompts:", n_train_qa, "(", C_sft.wordings, "wordings per fact )");
 m_adam = zeros(1, length(theta));  v_adam = zeros(1, length(theta));      # fresh optimiser state
 wd_mask = gpt_wd_mask(cfg);
 hist_sft = zeros(1, C_sft.n_steps);  hist_rep = zeros(1, C_sft.n_steps);
@@ -161,8 +184,8 @@ tic;
 for step = 1:C_sft.n_steps
   P = gpt_unflatten(theta, cfg);
   BW = zeros(B, L_max);  BM = zeros(B, L_max - 1);  BL = zeros(1, B);
-  for b = 1:n_qa                                   # round-robin through the pairs
-    i = mod(ptr, n_pairs) + 1;  ptr = ptr + 1;
+  for b = 1:n_qa                                   # cycle through the shuffled prompts
+    i = train_idx(mod(ptr, n_train_qa) + 1);  ptr = ptr + 1;
     BW(b, :) = QW(i, :);  BM(b, :) = QM(i, :);  BL(b) = qa_len(i);
   end
   if n_rep > 0
@@ -189,7 +212,7 @@ for step = 1:C_sft.n_steps
                   step, mean(hist_sft(k0:step)), mean(hist_rep(k0:step)), gn, toc));
   end
   if mod(step, C_sft.probe_every) == 0
-    probe_answers(gpt_unflatten(theta, cfg), cfg, qa_prompts, qa_answers, C_sft.held_in, C_sft.held_out, ...
+    probe_answers(gpt_unflatten(theta, cfg), cfg, qa_prompts, qa_answers, qa_fact, C_sft.held_in, C_sft.held_out, ...
                   C_sft.gen_max, nl_id, vocab_chars);
   end
 end
@@ -197,22 +220,41 @@ t_sft = toc;
 
 # === 6. After SFT: accuracy, forgetting probe, checkpoint, curves ===
 P = gpt_unflatten(theta, cfg);
-n_hit = 0;
+# Every trained prompt is scored; the original question of each fact
+# (prompt 4f-3) and every held-out rewording are printed.
+n_hit = 0;  n_hit_orig = 0;  n_hit_test = 0;
 print("greedy answers after SFT (up to", C_sft.gen_max, "characters, stopped at newline):");
 for i = 1:n_pairs
-  a = qa_answers(i);
+  a = qa_answers(qa_fact(i));
   s = greedy_answer(P, cfg, gpt_encode(qa_prompts(i), vocab_chars), C_sft.gen_max, nl_id, vocab_chars);
+  hit = qa_hit(s, a);
+  n_hit = n_hit + hit;
+  if mod(i - 1, qa_per_fact()) == 0
+    n_hit_orig = n_hit_orig + hit;
+    tag = "MISS";
+    if hit == 1
+      tag = " ok ";
+    end
+    print(sprintf("  %s  %-52s -> %s", tag, qa_question(qa_prompts(i)), s));
+  end
+end
+print("held-out rewordings (never trained on):");
+for f = 1:n_facts
+  s = greedy_answer(P, cfg, gpt_encode(qa_test_prompts(f), vocab_chars), C_sft.gen_max, nl_id, vocab_chars);
+  hit = qa_hit(s, qa_answers(f));
+  n_hit_test = n_hit_test + hit;
   tag = "MISS";
-  if length(s) >= length(a) && s(1:length(a)) == a
-    n_hit = n_hit + 1;
+  if hit == 1
     tag = " ok ";
   end
-  print(sprintf("  %s  %-52s -> %s", tag, qa_question(qa_prompts(i)), s));
+  print(sprintf("  %s  %-52s -> %-30s (want: %s)", tag, qa_question(qa_test_prompts(f)), s, qa_answers(f)));
 end
 L_after = eval_loss(ids_val, C_sft.eval_windows, T, P, cfg);
 print("");
-print(sprintf("SFT accuracy: %d / %d = %.1f %%   (%d replay windows per batch, %d steps, %.0f s)", ...
-              n_hit, n_pairs, 100 * n_hit / n_pairs, n_rep, C_sft.n_steps, t_sft));
+print(sprintf("SFT accuracy: %d / %d = %.1f %% on the original questions   (%d replay windows per batch, %d steps, %.0f s)", ...
+              n_hit_orig, n_facts, 100 * n_hit_orig / n_facts, n_rep, C_sft.n_steps, t_sft));
+print(sprintf("trained-wording accuracy: %d / %d = %.1f %%   held-out rewording accuracy: %d / %d = %.1f %%", ...
+              n_hit, n_pairs, 100 * n_hit / n_pairs, n_hit_test, n_facts, 100 * n_hit_test / n_facts));
 print(sprintf("forgetting probe: held-out corpus loss %.4f -> %.4f nats  (%.3f -> %.3f bits/char)  delta %+.4f nats (%+.3f bits/char)", ...
               L_before, L_after, L_before / log(2), L_after / log(2), L_after - L_before, (L_after - L_before) / log(2)));
 save(C_sft.ckpt_out, "theta", theta, "cfgv", cfgv, "step", step0 + C_sft.n_steps);

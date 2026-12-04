@@ -1,0 +1,19 @@
+# Preset: canon — the large model on all nine Holmes books (3.7 M characters,
+# 6.6x Adventures alone).  Run `make sherlock-canon-data` first.  About 2.7 M
+# parameters; 20,000 steps x 14 windows x 128 = 36 M tokens, about 10 passes
+# over the text.  Trains into checkpoints-canon/, so the default and quick
+# runs are kept.  Lower n_steps for a shorter run.
+C.ids_csv    = "data/canon/ids.csv";
+C.ckpt_dir   = "checkpoints-canon";
+C.d_model    = 192;
+C.n_layer    = 6;
+C.n_head     = 6;
+C.d_ff       = 768;
+C.T          = 128;
+C.n_steps    = 20000;
+C.batch      = 14;
+C.warmup     = 500;
+C.eta_max    = 1.5e-3;
+C.eta_min    = 1.5e-4;
+C.eval_every = 500;
+C.ckpt_every = 1000;

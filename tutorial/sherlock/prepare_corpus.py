@@ -16,6 +16,9 @@ Options:
     --lower           lowercase the text (smaller vocabulary, faster learning)
     --max-chars N     keep only the first N characters after cleaning
     --out DIR         output directory (default: data/ next to the inputs)
+    --vocab FILE      reuse the vocabulary of an existing vocab.rlab (ids stay
+                      compatible with checkpoints trained on it); characters
+                      outside it are dropped and counted
 
 Project Gutenberg headers/footers are stripped automatically when the
 "*** START OF" / "*** END OF" markers are present.  Standard library only.
@@ -63,12 +66,24 @@ def rlab_string(ch: str) -> str:
     return '"' + ch + '"'
 
 
+def read_vocab(path: str) -> list:
+    """Parse the vocab_chars = {...}; line that this script writes."""
+    with open(path) as f:
+        line = next(l for l in f if l.startswith("vocab_chars"))
+    body = line[line.index("{") + 1: line.rindex("}")]
+    chars = []
+    for tok in re.findall(r'sprintf\("%c", (\d+)\)|"([^"]*)"', body):
+        chars.append(chr(int(tok[0])) if tok[0] else tok[1])
+    return chars
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("inputs", nargs="+", help="plain-text files (concatenated in order)")
     ap.add_argument("--lower", action="store_true")
     ap.add_argument("--max-chars", type=int, default=0)
     ap.add_argument("--out", default=None)
+    ap.add_argument("--vocab", default=None)
     args = ap.parse_args()
 
     out_dir = args.out or os.path.join(os.path.dirname(os.path.abspath(args.inputs[0])))
@@ -83,7 +98,16 @@ def main() -> int:
     if args.max_chars > 0:
         text = text[: args.max_chars]
 
-    chars = sorted(set(text))
+    if args.vocab:
+        chars = read_vocab(args.vocab)
+        known = set(chars)
+        dropped = Counter(ch for ch in text if ch not in known)
+        if dropped:
+            shown = ", ".join("%r x%d" % (c, k) for c, k in dropped.most_common(10))
+            print(f"dropped {sum(dropped.values()):,} characters outside {args.vocab}: {shown}")
+        text = "".join(ch for ch in text if ch in known)
+    else:
+        chars = sorted(set(text))
     index = {ch: i + 1 for i, ch in enumerate(chars)}  # 1-based ids for rustlab
     ids = [index[ch] for ch in text]
 

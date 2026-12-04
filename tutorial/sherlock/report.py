@@ -74,10 +74,10 @@ if gen:
 sft = read("sft.log")
 if sft:
     acc = grab(sft, r"(accuracy[^\n]*)", re.I)
-    forget = grab(sft, r"((?:forgetting|held-out)[^\n]*)", re.I)
+    forget = grab(sft, r"((?:forgetting probe|held-out corpus loss)[^\n]*)", re.I)
     body = ""
     if acc:
-        body += "Exact-match accuracy on the training questions (greedy decoding):\n\n- " + "\n- ".join(dict.fromkeys(acc)) + "\n\n"
+        body += "Exact-match accuracy (greedy decoding): the original questions, every trained wording, and rewordings never trained on:\n\n- " + "\n- ".join(dict.fromkeys(acc)) + "\n\n"
     if forget:
         body += "Forgetting probe (held-out corpus loss before/after):\n\n- " + "\n- ".join(dict.fromkeys(forget[-6:])) + "\n\n"
     body += fig("sft_curves.svg", "SFT loss")

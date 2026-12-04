@@ -1,0 +1,135 @@
+# Script:  chat.rlab
+# System:  Interactive session with the Sherlock models: load the
+#          checkpoints once, then answer questions typed at the prompt
+#          until /quit or end of input. `make sherlock-chat`.
+#            <question>    the fine-tuned model answers (greedy, Q:/A:
+#                          template of sft.rlab, stops at the newline)
+#            /gen <text>   the pre-trained model continues <text>
+#                          (C.temperature, C.top_k, C.gen_tokens)
+#            /temp         set the /gen temperature (asks for a number)
+#            /help, /quit (or /exit)
+# Concept: ask.rlab and generate.rlab in a read-eval-print loop; the
+#          weights stay in memory between turns (needs rustlab's
+#          input(prompt, "s"), present in 0.3.104). Two decoding fixes
+#          over those scripts: an n-gram block (a character may not
+#          complete an n-gram the reply already contains, which stops
+#          the "as as as as" loops of greedy decoding) and a lower
+#          default temperature for /gen (more real words, less noise).
+# Units:   characters. Characters outside the 77-symbol vocabulary are
+#          dropped by gpt_encode.
+
+run "../../lib/gpt.rlab"
+run "config.rlab"
+run "data/vocab.rlab"
+
+# n-gram block: zero the probability of every character that would
+# complete an n-gram already present in seq(start:end), then renormalise.
+# Leaves p unchanged if that would ban everything.
+function q = gpt_ban_repeats(p, seq, start, n)
+  q = p;
+  m = length(seq);
+  if m - start + 1 >= n
+    ctx = seq((m - n + 2):m);
+    for j = start:(m - n + 1)
+      if all(seq(j:(j + n - 2)) == ctx)
+        q(seq(j + n - 1)) = 0;
+      end
+    end
+  end
+  if sum(q) > 0
+    q = q / sum(q);
+  else
+    q = p;
+  end
+end
+
+NL = sprintf("%c", 10);
+nl_id = gpt_encode(NL, vocab_chars);
+nl_id = nl_id(1);
+
+# Fine-tuned model (answers) and pre-trained model (/gen).
+ck_sft = C.ckpt_dir + "/ckpt_sft.npz";
+ck_base = C.ckpt_dir + "/ckpt_latest.npz";
+use_base = false;
+if isfield(C, "use_base_model")
+  use_base = C.use_base_model;
+end
+if use_base
+  ck_sft = ck_base;
+end
+cfgv = load(ck_sft, "cfgv");
+cfg_s = gpt_config(cfgv(1), cfgv(2), cfgv(3), cfgv(4), cfgv(5), cfgv(6));
+P_s = gpt_unflatten(load(ck_sft, "theta"), cfg_s);
+cfgv = load(ck_base, "cfgv");
+cfg_b = gpt_config(cfgv(1), cfgv(2), cfgv(3), cfgv(4), cfgv(5), cfgv(6));
+P_b = gpt_unflatten(load(ck_base, "theta"), cfg_b);
+seed(C.seed + 3);
+
+# Decoding settings for this session (C.* still configures the stages).
+max_answer = 80;    # characters per answer
+ans_block = 6;      # answers: no repeated 6-character n-gram
+gen_block = 12;     # /gen: no repeated 12-gram (shorter repeats are normal English)
+gen_tau = 0.6;      # /gen temperature (C.temperature = 0.8 in generate.rlab)
+gen_k = C.top_k;
+
+print("Sherlock chat — answers from", ck_sft, "; /gen from", ck_base);
+print("Type a question, '/gen <text>' to continue text, '/help', or '/quit' (or '/exit').");
+print("");
+
+done = false;
+while done == false
+  s = input("you> ", "s");
+  is_gen = false;
+  if length(s) >= 5
+    if s(1:5) == "/gen "
+      is_gen = true;
+    end
+  end
+  if isempty(s)
+    # blank line: nothing to do
+  elseif s == "/quit" || s == "/exit"
+    done = true;
+  elseif s == "/help"
+    print("  <question>    fine-tuned model answers, e.g. Who is the woman?");
+    print("  /gen <text>   pre-trained model continues the text");
+    print("  /temp         set the /gen temperature (now " + sprintf("%.2f", gen_tau) + "; 0 = greedy)");
+    print("  /quit, /exit  leave (Ctrl-D also works)");
+  elseif s == "/temp"
+    gen_tau = input("temperature (0 = greedy, 0.6 default) = ");
+    print("/gen temperature is now", gen_tau);
+  elseif is_gen
+    ids = gpt_encode(s(6:length(s)), vocab_chars);
+    out = ids;
+    start = length(ids) + 1;
+    for i = 1:C.gen_tokens
+      if gen_tau <= 0
+        p = gpt_next_dist(out, P_b, cfg_b, 1.0);
+        nxt = argmax(gpt_ban_repeats(p, out, start, gen_block));
+      else
+        p = gpt_next_dist(out, P_b, cfg_b, gen_tau);
+        p = gpt_topk(gpt_ban_repeats(p, out, start, gen_block), gen_k);
+        nxt = gpt_sample(p);
+      end
+      out = [out, nxt];
+    end
+    print(gpt_decode(out, vocab_chars));
+  else
+    ids = gpt_encode("Q: " + s + NL + "A: ", vocab_chars);
+    out = ids;
+    start = length(ids) + 1;
+    n = 0;
+    stop = false;
+    while n < max_answer && stop == false
+      p = gpt_next_dist(out, P_s, cfg_s, 1.0);
+      nxt = argmax(gpt_ban_repeats(p, out, start, ans_block));
+      if nxt == nl_id
+        stop = true;
+      else
+        out = [out, nxt];
+        n = n + 1;
+      end
+    end
+    print("sherlock> " + gpt_decode(out(start:length(out)), vocab_chars));
+  end
+end
+print("bye");

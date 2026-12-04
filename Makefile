@@ -18,7 +18,7 @@ Q ?= Who is the woman?
 .DEFAULT_GOAL := help
 .PHONY: help all notebooks notebooks-check html validate clean \
 	sherlock sherlock-quick sherlock-doctor sherlock-data sherlock-train sherlock-generate \
-	sherlock-sft sherlock-distill sherlock-ask sherlock-status sherlock-report sherlock-preset \
+	sherlock-sft sherlock-distill sherlock-ask sherlock-chat sherlock-canon-data sherlock-status sherlock-report sherlock-preset \
 	sherlock-bench sherlock-test sherlock-clean perf perf-check perf-gate perf-torch
 
 help: ## Show this help
@@ -77,8 +77,24 @@ sherlock-doctor: ## Sherlock: check rustlab >= 0.3.67, python3, the corpus and t
 sherlock-data: ## Sherlock step 0: python3 prepare_corpus.py -> data/ids.csv + data/vocab.rlab (about a second)
 	cd $(SHERLOCK) && python3 prepare_corpus.py data/adventures.txt
 
+# The other eight Holmes books (Project Gutenberg ids; Adventures, 1661, is data/adventures.txt).
+# Downloaded from the PGLAF mirror into data/canon/raw/ (gitignored); a file
+# counts as complete once its "*** END OF" marker is present.
+SHERLOCK_CANON_IDS := 244 2097 834 2852 108 3289 2350 69700
+SHERLOCK_MIRROR    := https://gutenberg.pglaf.org/cache/epub
+
+sherlock-canon-data: ## Sherlock: download the other 8 Holmes books, write data/canon/ids.csv in the existing vocabulary (use with PRESET=canon)
+	@mkdir -p $(SHERLOCK)/data/canon/raw
+	@cd $(SHERLOCK)/data/canon/raw && for id in $(SHERLOCK_CANON_IDS); do \
+	  if grep -q '\*\*\* END OF' pg$$id.txt 2>/dev/null; then echo "have pg$$id.txt"; continue; fi; \
+	  echo "downloading pg$$id.txt"; \
+	  curl -sfL --retry 3 --retry-delay 5 -m 600 -A rustlab-tutorial-fetch -o pg$$id.txt "$(SHERLOCK_MIRROR)/$$id/pg$$id.txt" \
+	    && grep -q '\*\*\* END OF' pg$$id.txt || { echo "download of pg$$id.txt failed or is incomplete"; rm -f pg$$id.txt; exit 1; }; \
+	done
+	cd $(SHERLOCK) && python3 prepare_corpus.py data/adventures.txt $(addprefix data/canon/raw/pg,$(addsuffix .txt,$(SHERLOCK_CANON_IDS))) --vocab data/vocab.rlab --out data/canon
+
 sherlock-train: ## Sherlock step 1: pre-train the character GPT (config.rlab + preset; ~1.5 min at the defaults on rustlab 0.3.64) -> train.log
-	@mkdir -p $(SHERLOCK)/checkpoints $(SHERLOCK)/checkpoints-quick
+	@mkdir -p $(SHERLOCK)/checkpoints $(SHERLOCK)/checkpoints-quick $(SHERLOCK)/checkpoints-canon
 	$(call sherlock_stage,train)
 
 sherlock-generate: ## Sherlock step 2: three samples from the latest checkpoint (greedy / tau+top-k / tau 1.2) -> generate.log
@@ -93,6 +109,9 @@ sherlock-distill: ## Sherlock step 4: distil the trained teacher into a half-wid
 sherlock-ask: ## Sherlock: ask the fine-tuned model: make sherlock-ask Q="Who is the woman?" (no double quotes inside Q) -> ask.log
 	@printf 'C.question = "%s";\n' "$(Q)" > $(SHERLOCK)/question.rlab
 	cd $(SHERLOCK) && set -o pipefail && rustlab run ask.rlab --plot none 2>&1 | tee -a ask.log
+
+sherlock-chat: ## Sherlock: interactive session: type questions, /gen <text> to continue text, /quit or /exit to leave
+	cd $(SHERLOCK) && rustlab run chat.rlab --plot none
 
 sherlock-status: ## Sherlock: progress report of the running or last run (latest log lines, checkpoints, preset)
 	@cd $(SHERLOCK) && echo "preset: $$(head -1 preset.rlab | sed 's/^# *//')"; \
@@ -116,7 +135,7 @@ sherlock-test: ## Sherlock: self-test lib/gpt.rlab (flatten round trip, gradient
 	cd $(SHERLOCK) && rustlab run test_gpt_lib.rlab --plot none
 
 sherlock-clean: ## Sherlock: delete checkpoints, figures, logs and report.md; reset preset and question (keeps data/)
-	rm -rf $(SHERLOCK)/checkpoints $(SHERLOCK)/checkpoints-quick
+	rm -rf $(SHERLOCK)/checkpoints $(SHERLOCK)/checkpoints-quick $(SHERLOCK)/checkpoints-canon
 	rm -f $(SHERLOCK)/*.svg $(SHERLOCK)/*.png $(SHERLOCK)/*.html $(SHERLOCK)/*.gif $(SHERLOCK)/*.log $(SHERLOCK)/report.md
 	cp $(SHERLOCK)/presets/default.rlab $(SHERLOCK)/preset.rlab
 	@printf 'C.question = "Who is the woman?";\n' > $(SHERLOCK)/question.rlab
