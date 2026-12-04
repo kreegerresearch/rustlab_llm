@@ -458,9 +458,15 @@ function ids = gpt_encode(s, vocab_chars)
 end
 
 # Decode ids to text with a string array of characters (vocab_chars(id)).
+# Empty ids: length([]) is 0 since rustlab 0.3.81 (was max(size) before, so a
+# 1x0 empty could enter the loop and index out of range).
 function s = gpt_decode(ids, vocab_chars)
   s = "";
-  for i = 1:length(ids)
+  n = length(ids);
+  if n == 0
+    return
+  end
+  for i = 1:n
     s = s + vocab_chars(ids(i));
   end
 end

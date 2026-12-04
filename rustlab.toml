@@ -1,0 +1,8 @@
+# Project-local rustlab settings (discovered from notebooks/ upward; stops at .git).
+# See rustlab docs: notebooks.md "Path jail" / rustlab.toml [notebook].
+
+[notebook]
+# Widen the notebook file-I/O jail to the repo root so blocks may
+# `run "../lib/<name>.rlab"`. Relative to this file; must stay at or below
+# this directory. `--jail-root` on the CLI still overrides.
+jail_root = "."
