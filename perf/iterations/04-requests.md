@@ -137,11 +137,15 @@ These are not requests to rustlab. They are done after rustlab's changes land, s
 | One large product across both SME units | Would make the batched step worth re-measuring. Large products are not the limit today. |
 | Fused causal attention with backward | R3 covers most of the per-head cost. Fused attention is a bigger API for a smaller remaining share. |
 
-## Outcome (filled in after verification)
+## Outcome (verified 2026-12-04, rustlab 0.3.108)
 
-| # | Status | Measured | Note |
+Measured as run 12, [`perf/reports/12-v0.3.108.md`](../reports/12-v0.3.108.md), on rustlab 0.3.108 (source `bf4a4c7`, tag `v0.3.108`), **4-vCPU Intel Xeon VM (x86_64, ~2.4 GHz)**. Gate PASS (gradient check 7.93e-08; trajectory worst rel diff 1.42e-15). This is not the M4 Max reference machine: the M4 figures in the request body (and the ≤15 µs / ≤50 µs R3 targets written against it) are **not available on this VM**. R1 (#178) and R2 (#181) stay open pending Michael's Mac numbers.
+
+| # | Status | Measured (run 12, this x86 VM) | Note |
 |---|---|---|---|
-| R1 | open | | |
-| R2 | open | | |
-| R3 | open | | |
-| R4 | open | | |
+| R1 | open | `par.matmul_129x128x512_B8` 155 GFLOP/s (target ≥ 900 on M4) | Needs M4 / SME scaling numbers. |
+| R2 | open | `par.gelu_129x512_B8` 202 Melem/s (target ≥ 2,500); `par.alloc_window_B8` 2.32 ms (target ≤ 0.3) | Needs M4 numbers. |
+| R3 | landed on x86; M4 acceptance open | `prim.softmax_129x129` **53.0 µs** (314 Melem/s); `prim.attn_head_129x32` **103 µs** | Matches the 0.3.97 changelog on the same class of Xeon VM (53.1 µs / 103.8 µs vs 78.2 / 204.9 on 0.3.90). M4 targets ≤15 µs / ≤50 µs not measured here. Softmax last-bit changes are within the gate. |
+| R4 | met and adopted | `par.grad_flat_sum_B8` **81.6 ms** / 12,548 tok/s against `par.grad_flat_B8` 94.2 ms / 10,874 tok/s; `e2e.train_step_B8` **103.3 ms / 9,911 tok/s** (parsum path) | `parsum` / `parmap(..., "sum")` (0.3.96) adopted in `train.rlab`, `distill.rlab`, `test_gpt_lib.rlab`, and the suite's e2e key. SFT keeps `parmap` so QA vs replay row losses stay visible. Tree-order sum vs `sum(parmap(...))` differed by ~1e-16 relative on a small probe; gate trajectory unchanged at 1.42e-15. |
+
+**Same-machine sherlock-quick (small model, not the 811 k e2e key):** 36,068 tok/s average on this VM (prior same-class baseline quoted for rustlab 0.3.80: 30,009 tok/s). Do not compare the 9,911 tok/s e2e figure to the M4's 36,050.

@@ -39,6 +39,8 @@ A phased build plan for the nanoGPT tutorial series. Each phase is independently
 
 **rustlab 0.3.80 re-check (2026-11-22, `c9bfd244`).** `mean`, `reshape`, and `heatmap` accept logical arrays (0.3.67), so the `double(...)` wrappers are gone, including the mask in `gpt_dlogits`. A single eigenvector column is N×1 (0.3.75); Lesson 05 reshapes it to a row before `pi * P`. `make sherlock-doctor` requires rustlab ≥ 0.3.67.
 
+**rustlab 0.3.108 re-baseline (2026-12-04, `bf4a4c7`, tag `v0.3.108`, 4-vCPU x86 Xeon VM).** Repo-root `rustlab.toml` sets `[notebook] jail_root = "."`; Makefile no longer passes `--jail-root`. All 26 lesson scripts and a full `make notebooks` pass without the flag. `parsum` adopted in `train.rlab` / `distill.rlab` / perf e2e (SFT keeps `parmap`). Empty-ids / empty-string guards in `gpt_decode` and `sft.rlab`. `make sherlock-quick` 36,068 tok/s; `make sherlock-test` and chat `input()` load OK; perf gate PASS at 1.42e-15; run 12 records `e2e.train_step_B8` 9,911 tok/s on this VM (not comparable to the M4 Max 36 k). Iteration 04 outcome: R3 landed on x86 (M4 open), R4 met; R1/R2 open. `make sherlock-doctor` requires rustlab ≥ 0.3.96.
+
 **Lesson numbering (since 2026-09-27, Phase 11):** `22-full-backprop-through-the-block` (was the first half of 24), `23-putting-it-all-together` (was 22), `24-modern-architectural-variants` (was 23), `25-fine-tuning-sft-and-dpo` (was the second half of 24). The capstone now comes *after* the lesson that derives the backward pass it runs on. Older handoff notes below keep their original numbers where they narrate history.
 
 ---
@@ -355,7 +357,7 @@ These close the gaps surfaced by the nanoGPT / *Attention Is All You Need* cover
 **Goal:** Bring the curriculum onto rustlab 0.3.7, remove every workaround the 0.3.6 era forced, factor the duplicated transformer code into a shared library, fix the reading order, and make the capstone and fine-tuning lessons execute inside their notebooks. No pedagogical rewrites — those are Phases 12–15 in `docs/proposal-2026-09-27-ee-controls-it-revision.md`.
 
 **Deliverables:**
-- [x] `lib/transformer.rlab` (`causal_mask`, `sinusoidal_pe`, `mha_block_forward`, `transformer_forward`/`transformer_backward`, `ce_dlogits`, `grad_norm`, `adamw_init`/`adamw_step`, `warmup_cosine`, `next_token_dist`), `lib/sampling.rlab`, `lib/bigram_lm.rlab`; scripts `run "../../lib/<name>.rlab"`, notebooks `run "../lib/<name>.rlab"`; Makefile passes `--jail-root .` to the renderer.
+- [x] `lib/transformer.rlab` (`causal_mask`, `sinusoidal_pe`, `mha_block_forward`, `transformer_forward`/`transformer_backward`, `ce_dlogits`, `grad_norm`, `adamw_init`/`adamw_step`, `warmup_cosine`, `next_token_dist`), `lib/sampling.rlab`, `lib/bigram_lm.rlab`; scripts `run "../../lib/<name>.rlab"`, notebooks `run "../lib/<name>.rlab"`; repo-root `rustlab.toml` `[notebook] jail_root = "."` (replaces Makefile `--jail-root`).
 - [x] Every duplicated forward/backward copy (capstone, full_backprop, sft, dpo) and block copy (13/14) replaced by the library; all four heavy scripts verified **byte-identical** in stdout against their pre-refactor output.
 - [x] Lessons renumbered 22–25 (see Overall Status); old Lesson 24 split into notebooks 22 and 25; all cross-links, README, Makefile, and this file updated.
 - [x] Lessons 22, 23, 25 execute in-notebook (previously 0–1 code blocks and no figures in the book); their Expected-Outputs tables regenerated from the live run.

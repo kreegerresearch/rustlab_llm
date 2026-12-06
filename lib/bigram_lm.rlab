@@ -18,7 +18,7 @@
 #             s = (t - T_w) / (n_steps - T_w)          afterwards
 # Usage:   from a lesson script:   run "../../lib/bigram_lm.rlab"
 #          from a notebook block:  run "../lib/bigram_lm.rlab"
-#          (quote the path; notebooks are rendered with --jail-root .)
+#          (quote the path; rustlab.toml [notebook] jail_root = ".")
 #          Call seed(...) immediately before train_bigram_lm: the function
 #          draws E and W with randn first, so the RNG stream is unchanged
 #          from the inline trainers it replaces.
